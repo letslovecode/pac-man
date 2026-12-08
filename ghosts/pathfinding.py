@@ -3,8 +3,6 @@ from typing import List, Tuple
 from time import perf_counter
 from abc import ABC, abstractmethod
 
-
-
 class PathFinding:
     def __init__(self) -> None:
         self.path: List[Tuple] = []
@@ -119,4 +117,4 @@ class PathFinding:
 
         print("excution time : ", end_time - start_time)
         return shortest_path
-    
+

@@ -7,5 +7,6 @@ class Blinky(ghost):
         super().__init__()
 
     def _get_path_to_body(self, map: List[List[int]], body: Any) -> None:
-        # self.path = self.a_star_pathfinding(body, map)
-        pass
+        self.path = self._a_start_shortest_path(map,
+                                                (self.grid_pos[0], self.grid_pos[1]),
+                                                (body.x, body.y))
