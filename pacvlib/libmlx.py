@@ -200,12 +200,12 @@ MLX_RELEASE = 0
 MLX_PRESS	= 1
 MLX_REPEAT	= 2
 
-MLX_STRETCH_IMAGE = 0,	# Should images resize with the window as it's being resized or not. Default: false
-MLX_FULLSCREEN = 1,			# Should the window be in Fullscreen, note it will fullscreen at the given resolution. Default: false
-MLX_MAXIMIZED = 2,			# Start the window in a maximized state, overwrites the fullscreen state if this is true. Default: false
-MLX_DECORATED = 3,			# Have the window be decorated with a window bar. Default: true
-MLX_HEADLESS = 4,			# Run in headless mode, no window is created. (NOTE: Still requires some form of window manager such as xvfb)
-MLX_SETTINGS_MAX = 5,		# Setting count.
+MLX_STRETCH_IMAGE = 0	# Should images resize with the window as it's being resized or not. Default: false
+MLX_FULLSCREEN = 1			# Should the window be in Fullscreen, note it will fullscreen at the given resolution. Default: false
+MLX_MAXIMIZED = 2			# Start the window in a maximized state, overwrites the fullscreen state if this is true. Default: false
+MLX_DECORATED = 3			# Have the window be decorated with a window bar. Default: true
+MLX_HEADLESS = 4			# Run in headless mode, no window is created. (NOTE: Still requires some form of window manager such as xvfb)
+MLX_SETTINGS_MAX = 5		# Setting count.
 
 # Structures
 # ============================================================================
@@ -251,14 +251,6 @@ class mlx_image_t(ctypes.Structure):
         ("count", c_size_t),
         ("enabled", c_bool),
         ("context", c_void_p)
-    ]
-
-class mlx_instance_t(ctypes.Structure):
-    _fields_ = [
-        ("x", c_int32),
-        ("y", c_int32),
-        ("z", c_int32),
-        ("enabled", c_bool)
     ]
 
 class mlx_t(ctypes.Structure):
@@ -325,10 +317,38 @@ mlx.mlx_image_to_window.restype = c_int32
 mlx.mlx_delete_image.argtypes = [ctypes.POINTER(mlx_t), ctypes.POINTER(mlx_image_t)]
 mlx.mlx_delete_image.restype = None
 
+mlx.mlx_load_png.argtypes = [c_char_p]
+mlx.mlx_load_png.restype = ctypes.POINTER(mlx_texture_t)
+
+mlx.mlx_texture_to_image.argtypes = [
+    ctypes.POINTER(mlx_t),
+    ctypes.POINTER(mlx_texture_t),
+]
+mlx.mlx_texture_to_image.restype = ctypes.POINTER(mlx_image_t)
+
+mlx.mlx_delete_texture.argtypes = [
+    ctypes.POINTER(mlx_texture_t)
+    ]
+mlx.mlx_delete_texture.restype = None
+
 # Input
-mlx.mlx_is_key_down.argtypes = [ctypes.POINTER(mlx_t), ctypes.c_int] # keys_t
+mlx.mlx_is_key_down.argtypes = [
+    ctypes.POINTER(mlx_t),
+    ctypes.c_int
+    ] # keys_t
+
 mlx.mlx_is_key_down.restype = c_bool
 
 # Hooks
-mlx.mlx_loop_hook.argtypes = [ctypes.POINTER(mlx_t), mlx_loop_hook_func, c_void_p]
+mlx.mlx_loop_hook.argtypes = [
+    ctypes.POINTER(mlx_t),
+    mlx_loop_hook_func,
+    c_void_p
+    ]
 mlx.mlx_loop_hook.restype = c_bool
+
+mlx.mlx_key_hook.argtypes = [
+    ctypes.POINTER(mlx_t),
+    mlx_keyfunc,
+    c_void_p,
+]
