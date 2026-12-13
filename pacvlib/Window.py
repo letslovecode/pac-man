@@ -7,7 +7,7 @@ from .libmlx import (
 )
 from .ShapeMod import shapeload, Shape
 from typing import Any
-
+from collections import deque
 
 X = 0
 Y = 1
@@ -20,7 +20,7 @@ LEFT = 4
 RIGHT = 6
 STILL = 5
 
-GHOST_SPEED = 20.0  # pixel per second
+GHOST_SPEED = 80.0  # pixel per second
 PACMAN_SPEED = 80.0  # pixel persecond
 
 # constants
@@ -33,10 +33,10 @@ BG_Z = 0
 FRAME_Z = 1
 MENU_Z = 1
 DOT_Z = 2
-GHOST_Z = 3
-PACMAN_Z = 4
-WALLS_Z = 5
-FRAME_DEBUG_Z = 6
+WALLS_Z = 3
+FRAME_DEBUG_Z = 4
+GHOST_Z = 5
+PACMAN_Z = 99
 
 # types
 t_point = tuple[int, int]
@@ -65,7 +65,7 @@ class Ghost(Entity):
     ) -> None:
         super().__init__(shape, pos, img)
         self.speed: float = speed
-        self.animation_data: dict[str, Any] | None = None
+        self.animation_queue: deque[dict[str, Any]] = deque()
 
 
 class Pacman(Entity):
@@ -397,8 +397,8 @@ class Window:
         if b[X] >= self.w or b[X] < 0 or b[Y] >= self.h or b[Y] < 0:
             raise ValueError(f"drawing line error: point {b} out of frame")
 
-        a = self._snap_to_frame_grid(a, (0, 0))
-        b = self._snap_to_frame_grid(b, (0, 0))
+        a = self._align_to_grid(a, (0, 0))
+        b = self._align_to_grid(b, (0, 0))
         img = self.img_frame_debug
         self._draw_line(img, a, b, color)
         self.log_mssg(f"Drew line from {a} to {b}", "debug")
@@ -419,7 +419,7 @@ class Window:
                 abs_pos[X] + self.margin[X], abs_pos[Y] + self.margin[Y])
         return abs_pos
 
-    def _snap_to_frame_grid(
+    def _align_to_grid(
         self,
         pos: t_point,
         size: t_size,
@@ -441,11 +441,12 @@ class Window:
         img = mlx.mlx_new_image(self.ptr, shape.w, shape.h)
         ctypes.memmove(
             img.contents.pixels, shape.pixels[X], len(shape.pixels[X]))
-        px, py = self._snap_to_frame_grid(
+        px, py = self._align_to_grid(
             pos, (shape.w, shape.h), with_margin=True)
         mlx.mlx_image_to_window(self.ptr, img, px, py)
 
         speed = PACMAN_SPEED * self.scale
+        img.contents.instances[0].z = PACMAN_Z
         self._pacman = Pacman(shape, pos, img, speed)
 
     def _add_thing(
@@ -462,7 +463,7 @@ class Window:
         img = mlx.mlx_new_image(self.ptr, shape.w, shape.h)
         ctypes.memmove(
             img.contents.pixels, shape.pixels[X], len(shape.pixels[X]))
-        px, py = self._snap_to_frame_grid(
+        px, py = self._align_to_grid(
             pos, (shape.w, shape.h), with_margin=True)
         mlx.mlx_image_to_window(self.ptr, img, px, py)
 
@@ -471,7 +472,7 @@ class Window:
         if type == GHOST_ID:
             speed = GHOST_SPEED * self.scale
             self._ghosts[self._ghosts_len] = Ghost(shape, pos, img, speed)
-            z = GHOST_Z
+            z = GHOST_Z + self._ghosts_len
             descriptor = self._ghosts_len
             self._ghosts_len += 1
         if type == DOT_ID:
@@ -500,38 +501,35 @@ class Window:
         self.log_mssg(f"Added point at {pos} with id {x}", "debug")
         return x
 
+    def _setup_ghost_animation(self, ghost: Ghost, pos: t_point) -> None:
+        start = self._align_to_grid(
+            ghost.pos, (ghost.shape.w, ghost.shape.h), with_margin=True
+        )
+        target = self._align_to_grid(
+            pos, (ghost.shape.w, ghost.shape.h), with_margin=True
+        )
+        dx = target[X] - start[X]
+        dy = target[Y] - start[Y]
+        distance = (dx ** 2 + dy ** 2) ** 0.5
+        ghost.animation_queue.append({
+            "start": start,
+            "target": target,
+            "cell": ghost.pos,
+            "elapsed": 0.0,
+            "dx": dx,
+            "dy": dy,
+            "distance": distance,
+        })
+        ghost.pos = pos
+
     def move_ghost(self, ghost_id: int, pos: t_point) -> None:
         ghost = self._ghosts[ghost_id]
-
-        if ghost.animation_data is not None:
-            return
 
         if not self._check_bounds(pos[X], pos[Y]):
             raise ValueError(
                 f"pos {pos} out of bounds for window size ({self.w}, {self.h})"
             )
-
-        instance = ghost.img.contents.instances[0]
-
-        target = self._snap_to_frame_grid(
-            pos, (ghost.shape.w, ghost.shape.h), with_margin=True
-        )
-
-        ghost.animation_data = {
-            "start": (instance.x, instance.y),
-            "target": target,
-            "cell": pos,
-            "elapsed": 0.0,
-        }
-
-        self.log_mssg(f"Moving ghost {ghost_id} to {pos}", "debug")
-        ghost.pos = pos
-        px, py = self._snap_to_frame_grid(
-            pos, (ghost.shape.w, ghost.shape.h), with_margin=True
-        )
-        ghost.img.contents.instances[0].x = px
-        ghost.img.contents.instances[0].y = py
-        self.log_mssg(f"Moved ghost {ghost_id} to {pos}", "debug")
+        self._setup_ghost_animation(ghost, pos)
 
     def _pvlib_check_hitbox(self, pos: t_point) -> bool:
         pacman = self._pacman
@@ -648,7 +646,7 @@ class Window:
         cell: t_point
     ) -> tuple[t_point, int]:
 
-        target_abs_pos = self._snap_to_frame_grid(
+        target_abs_pos = self._align_to_grid(
             cell,
             (img.contents.width, img.contents.height),
             with_margin=True
@@ -725,16 +723,31 @@ class Window:
         instance.y = new_img_pos[Y]
 
     def _pvlib_animate_ghosts(self, _param) -> None:
-        return
         dt = self.ptr.contents.delta_time
-        duration = 1 / GHOST_SPEED
 
         for ghost in self._ghosts.values():
 
-            animation = ghost.animation_data
+            try:
+                animation = ghost.animation_queue[0]
+            except IndexError:
+                animation = None
+
             if animation is None:
                 continue
 
+            animation["elapsed"] += dt
+            dx = animation["dx"]
+            dy = animation["dy"]
+            distance = animation["distance"]
+            progress = min(animation["elapsed"] * ghost.speed / distance, 1.0)
+            instance = ghost.img.contents.instances[0]
+
+            instance.x = animation["start"][X] + int(progress * dx)
+            instance.y = animation["start"][Y] + int(progress * dy)
+
+            if progress >= 1.0:
+                ghost.animation_queue.popleft()
+                break
 
     @staticmethod
     def _get_opposite_direction(direction: int) -> int:
@@ -796,6 +809,9 @@ class Window:
 
     def move_pacman_right(self) -> None:
         self._move_pacman(RIGHT)
+
+    def ghost_pos(self, ghost_id: int) -> t_point:
+        return self._ghosts[ghost_id].pos
 
     def pacman_pos(self) -> t_point:
         return self._pacman.pos
