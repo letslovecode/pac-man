@@ -4,7 +4,6 @@ from pacvlib.Window import (
     Y,
     W,
     H,
-
 )
 
 __all__ = [

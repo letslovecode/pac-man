@@ -8,22 +8,24 @@ from .libmlx import (
 from .ShapeMod import shapeload, Shape
 from typing import Any
 
-enable_logging = True
-logger = sys.stderr.write
-
-
-def log_mssg(message: str, title: str) -> None:
-    if enable_logging:
-        logger(f"[{title}] {message}\n")
-
 
 X = 0
 Y = 1
 W = 0
 H = 1
 
+UP = 8
+DOWN = 2
+LEFT = 4
+RIGHT = 6
+STILL = 5
+
+GHOST_SPEED = 20.0  # pixel per second
+PACMAN_SPEED = 80.0  # pixel persecond
+
 # constants
-MOB_ID = 1
+PACMAN_ID = 0
+GHOST_ID = 1
 DOT_ID = 2
 BIG_POING_ID = 3
 
@@ -31,7 +33,7 @@ BG_Z = 0
 FRAME_Z = 1
 MENU_Z = 1
 DOT_Z = 2
-MOB_Z = 3
+GHOST_Z = 3
 PACMAN_Z = 4
 WALLS_Z = 5
 FRAME_DEBUG_Z = 6
@@ -41,7 +43,7 @@ t_point = tuple[int, int]
 t_size = tuple[int, int]
 
 
-class Thing:
+class Entity:
     def __init__(
         self,
         shape: Shape,
@@ -53,18 +55,37 @@ class Thing:
         self.pos: t_point = pos
 
 
-class Mob(Thing):
+class Ghost(Entity):
     def __init__(
         self,
         shape: Shape,
         pos: t_point,
         img: 'ctypes._Pointer[mlx_image_t]',
+        speed: float
     ) -> None:
         super().__init__(shape, pos, img)
-        self.animation: dict[str, Any] | None = None
+        self.speed: float = speed
+        self.animation_data: dict[str, Any] | None = None
 
 
-class Dot(Thing):
+class Pacman(Entity):
+    def __init__(
+        self,
+        shape: Shape,
+        pos: t_point,
+        img: 'ctypes._Pointer[mlx_image_t]',
+        speed: float
+    ) -> None:
+        super().__init__(shape, pos, img)
+        self.move_state = STILL
+        self.speed: float = speed
+        self.pixel_dept: int = 0
+        self.pixel_fraction = 0.0
+        self.queued_move: int | None = None
+        self.target_cell: t_point | None = pos
+
+
+class Dot(Entity):
     def __init__(
         self,
         shape: Shape,
@@ -88,6 +109,13 @@ class Window:
         resize: bool = False,
         with_menu: bool = True,
     ) -> None:
+
+        # debugging
+        self.enable_logging = True
+        self.logger = sys.stderr.write
+
+        self._map: list[list[int]] = []
+
         self.w: int = map_w
         self.h: int = map_h
         self.scale: int = scale
@@ -116,7 +144,6 @@ class Window:
         self.abs_frame_h: int = (
             self.abs_wall_size + self.abs_cell_size
         ) * self.h + self.abs_wall_size
-
         # abs pos
         abs_w = (
             (
@@ -197,11 +224,17 @@ class Window:
             )
             self.img_menu.contents.instances[0].z = MENU_Z
 
-        self.mobs: dict[int, Mob] = {}
-        self.mobs_len: int = 0
+        self._ghosts: dict[int, Ghost] = {}
+        self._ghosts_len: int = 0
 
-        self.dots: dict[int, Dot] = {}
-        self.dots_len: int = 0
+        self._dots: dict[int, Dot] = {}
+        self._dots_len: int = 0
+
+        self._pacman: Pacman | None = None
+
+    def log_mssg(self, message: str, title: str) -> None:
+        if self.enable_logging:
+            self.logger(f"[{title}] {message}\n")
 
     def _check_bounds(self, x: int, y: int) -> bool:
         if x < 0 or x >= self.w:
@@ -311,6 +344,7 @@ class Window:
             buffer.extend(lower_buff * wall_size)
 
         ctypes.memmove(img.contents.pixels, bytes(buffer), len(buffer))
+        self._map = map
 
     @staticmethod
     def _fill_image(img: 'ctypes._Pointer[mlx_image_t]', color: int):
@@ -357,7 +391,7 @@ class Window:
             color (int): line color
         """
 
-        log_mssg(f"Drawing line from {a} to {b}", "debug")
+        self.log_mssg(f"Drawing line from {a} to {b}", "debug")
         if a[X] >= self.w or a[X] < 0 or a[Y] >= self.h or a[Y] < 0:
             raise ValueError(f"drawing line error: point {a} out of frame")
         if b[X] >= self.w or b[X] < 0 or b[Y] >= self.h or b[Y] < 0:
@@ -367,7 +401,7 @@ class Window:
         b = self._snap_to_frame_grid(b, (0, 0))
         img = self.img_frame_debug
         self._draw_line(img, a, b, color)
-        log_mssg(f"Drew line from {a} to {b}", "debug")
+        self.log_mssg(f"Drew line from {a} to {b}", "debug")
 
     def _frame_abs_pos(
             self,
@@ -398,6 +432,22 @@ class Window:
         offsety = (self.abs_cell_size) - size[H]
         return (pos[X] + offsetx // 2, pos[Y] + offsety // 2)
 
+    def _add_pacman(self, png_path: str, pos: t_point = (0, 0)) -> None:
+        if not self._check_bounds(pos[X], pos[Y]):
+            raise ValueError(
+                f"pos {pos} out of bounds for window size ({self.w}, {self.h})"
+            )
+        shape = shapeload(png_path, scale=self.scale)
+        img = mlx.mlx_new_image(self.ptr, shape.w, shape.h)
+        ctypes.memmove(
+            img.contents.pixels, shape.pixels[X], len(shape.pixels[X]))
+        px, py = self._snap_to_frame_grid(
+            pos, (shape.w, shape.h), with_margin=True)
+        mlx.mlx_image_to_window(self.ptr, img, px, py)
+
+        speed = PACMAN_SPEED * self.scale
+        self._pacman = Pacman(shape, pos, img, speed)
+
     def _add_thing(
         self,
         type: str,
@@ -418,36 +468,42 @@ class Window:
 
         z = 0
         descriptor = -1
-        if type == MOB_ID:
-            self.mobs_len += 1
-            self.mobs[self.mobs_len] = Mob(shape, pos, img)
-            z = MOB_Z
-            descriptor = self.mobs_len
+        if type == GHOST_ID:
+            speed = GHOST_SPEED * self.scale
+            self._ghosts[self._ghosts_len] = Ghost(shape, pos, img, speed)
+            z = GHOST_Z
+            descriptor = self._ghosts_len
+            self._ghosts_len += 1
         if type == DOT_ID:
-            self.dots_len += 1
-            self.dots[self.dots_len] = Dot(shape, pos, img)
+            self._dots[self._dots_len] = Dot(shape, pos, img)
             z = DOT_Z
-            descriptor = self.dots_len
+            descriptor = self._dots_len
+            self._dots_len += 1
 
         img.contents.instances[0].z = z
         return descriptor
 
-    def add_mob(self, png_path: str, pos: t_point = (0, 0)) -> int:
-        log_mssg(f"Adding mob at {pos}", "debug")
-        x = self._add_thing(MOB_ID, png_path, pos)
-        log_mssg(f"Added mob at {pos} with id {x}", "debug")
+    def add_pacman(self, png_path: str, pos: t_point = (0, 0)) -> None:
+        self.log_mssg(f"Adding pacman at {pos}", "debug")
+        x = self._add_pacman(png_path, pos)
+        self.log_mssg(f"Added pacman at {pos} with id {x}", "debug")
+
+    def add_ghost(self, png_path: str, pos: t_point = (0, 0)) -> int:
+        self.log_mssg(f"Adding ghost at {pos}", "debug")
+        x = self._add_thing(GHOST_ID, png_path, pos)
+        self.log_mssg(f"Added ghost at {pos} with id {x}", "debug")
         return x
 
     def add_point(self, png_path: Shape, pos: t_point) -> None:
-        log_mssg(f"Adding point at {pos}", "debug")
+        self.log_mssg(f"Adding point at {pos}", "debug")
         x = self._add_thing(DOT_ID, png_path, pos)
-        log_mssg(f"Added point at {pos} with id {x}", "debug")
+        self.log_mssg(f"Added point at {pos} with id {x}", "debug")
         return x
 
-    def move_mob(self, mob_id: int, pos: t_point) -> None:
-        mob = self.mobs[mob_id]
+    def move_ghost(self, ghost_id: int, pos: t_point) -> None:
+        ghost = self._ghosts[ghost_id]
 
-        if mob.animation is not None:
+        if ghost.animation_data is not None:
             return
 
         if not self._check_bounds(pos[X], pos[Y]):
@@ -455,70 +511,340 @@ class Window:
                 f"pos {pos} out of bounds for window size ({self.w}, {self.h})"
             )
 
-        instance = mob.img.contents.instances[0]
+        instance = ghost.img.contents.instances[0]
 
         target = self._snap_to_frame_grid(
-            pos, (mob.shape.w, mob.shape.h), with_margin=True
+            pos, (ghost.shape.w, ghost.shape.h), with_margin=True
         )
 
-        mob.animation = {
+        ghost.animation_data = {
             "start": (instance.x, instance.y),
             "target": target,
             "cell": pos,
             "elapsed": 0.0,
         }
 
-        return
-        log_mssg(f"Moving mob {mob_id} to {pos}", "debug")
-        mob.pos = pos
+        self.log_mssg(f"Moving ghost {ghost_id} to {pos}", "debug")
+        ghost.pos = pos
         px, py = self._snap_to_frame_grid(
-            pos, (mob.shape.w, mob.shape.h), with_margin=True
+            pos, (ghost.shape.w, ghost.shape.h), with_margin=True
         )
-        log_mssg(f"Moving mob {mob_id} to abs pos {px}, {py}", "debug")
-        mob.img.contents.instances[0].x = px
-        mob.img.contents.instances[0].y = py
-        log_mssg(f"Moved mob {mob_id} to {pos}", "debug")
+        ghost.img.contents.instances[0].x = px
+        ghost.img.contents.instances[0].y = py
+        self.log_mssg(f"Moved ghost {ghost_id} to {pos}", "debug")
 
-    def _animate_mobs(self, _param) -> None:
+    def _pvlib_check_hitbox(self, pos: t_point) -> bool:
+        pacman = self._pacman
+        for ghost_id in range(len(self._ghosts)):
+            ghost = self._ghosts[ghost_id]
+
+            if pacman.pos == ghost.pos:
+                print("\033[32mdamn\033[0m")
+                return True
+
+        return False
+
+    def _get_ghost_cell(self, ghost: Ghost) -> t_point:
+        ghost_abs_pos = self._center_of_img_abs_pos(ghost.img)
+        x = (
+            ghost_abs_pos[X] - self.margin[X] - self.abs_wall_size
+            ) // (self.abs_cell_size + self.abs_wall_size)
+        y = (
+            ghost_abs_pos[Y] - self.margin[Y] - self.abs_wall_size
+            ) // (self.abs_cell_size + self.abs_wall_size)
+        return (x, y)
+
+    def _cell_center_abs_pos(self, cell: t_point) -> t_point:
+        x = self.margin[X] + self.abs_wall_size + (
+            self.abs_cell_size + self.abs_wall_size
+            ) * cell[X] + self.abs_cell_size // 2
+        y = self.margin[Y] + self.abs_wall_size + (
+            self.abs_cell_size + self.abs_wall_size
+            ) * cell[Y] + self.abs_cell_size // 2
+        return (x, y)
+
+    @staticmethod
+    def _is_direction_perpendicular(dir1: int, dir2: int) -> bool:
+        if dir1 == UP or dir1 == DOWN:
+            return dir2 == LEFT or dir2 == RIGHT
+        if dir1 == LEFT or dir1 == RIGHT:
+            return dir2 == UP or dir2 == DOWN
+        return False
+
+    @staticmethod
+    def _move_img_in_direction(
+        img: 'ctypes._Pointer[mlx_image_t]',
+        direction: int,
+        pixels: int
+    ) -> None:
+        instance = img.contents.instances[0]
+        if direction == UP:
+            instance.y -= pixels
+        elif direction == DOWN:
+            instance.y += pixels
+        elif direction == LEFT:
+            instance.x -= pixels
+        elif direction == RIGHT:
+            instance.x += pixels
+
+    @staticmethod
+    def _next_cell_pos(pos: t_point, direction: int) -> t_point:
+        if direction == UP:
+            return (pos[X], pos[Y] - 1)
+        elif direction == DOWN:
+            return (pos[X], pos[Y] + 1)
+        elif direction == LEFT:
+            return (pos[X] - 1, pos[Y])
+        elif direction == RIGHT:
+            return (pos[X] + 1, pos[Y])
+        else:
+            raise ValueError(f"Invalid direction: {direction}")
+
+    def _center_of_cell_abs_pos(self, cell: t_point) -> t_point:
+        x = self.margin[X] + self.abs_wall_size + (
+            self.abs_cell_size + self.abs_wall_size
+            ) * cell[X] + self.abs_cell_size // 2
+        y = self.margin[Y] + self.abs_wall_size + (
+            self.abs_cell_size + self.abs_wall_size
+            ) * cell[Y] + self.abs_cell_size // 2
+        return (x, y)
+
+    def _center_of_img_abs_pos(
+            self, img: 'ctypes._Pointer[mlx_image_t]'
+    ) -> t_point:
+        instance = img.contents.instances[0]
+        x = instance.x + img.contents.width // 2
+        y = instance.y + img.contents.height // 2
+        return (x, y)
+
+    def _is_pacman_reaching_next_cell(
+        self,
+        pacman: Pacman,
+        direction: int,
+        pixels_to_travel: t_point
+    ) -> bool:
+
+        dest_cell_pos = pacman.target_cell
+
+        img_abs_pos = self._center_of_img_abs_pos(pacman.img)
+        target_abs_pos = self._center_of_cell_abs_pos(dest_cell_pos)
+
+        if direction == UP:
+            return (img_abs_pos[Y] - pixels_to_travel <= target_abs_pos[Y])
+        elif direction == DOWN:
+            return (img_abs_pos[Y] + pixels_to_travel >= target_abs_pos[Y])
+        elif direction == RIGHT:
+            return (img_abs_pos[X] + pixels_to_travel >= target_abs_pos[X])
+        elif direction == LEFT:
+            return (img_abs_pos[X] - pixels_to_travel <= target_abs_pos[X])
+        else:
+            raise ValueError(f"Invalid direction: {direction}")
+
+    def _return_new_img_pos_and_rest(
+        self,
+        img: 'ctypes._Pointer[mlx_image_t]',
+        pixels_to_move: int,
+        direction: int,
+        cell: t_point
+    ) -> tuple[t_point, int]:
+
+        target_abs_pos = self._snap_to_frame_grid(
+            cell,
+            (img.contents.width, img.contents.height),
+            with_margin=True
+        )
+
+        instance = img.contents.instances[0]
+        distance_to_target = (
+            target_abs_pos[X] - instance.x if direction in (RIGHT, LEFT) else
+            target_abs_pos[Y] - instance.y
+        )
+        rest = pixels_to_move - abs(distance_to_target)
+        return (target_abs_pos, rest)
+
+    @staticmethod
+    def _pixels_to_move(
+        dt: float,
+        speed: float,
+        pixel_fraction: float
+    ) -> tuple[int, float]:
+        distance_to_travel = speed * dt
+        pixel_fraction += distance_to_travel
+        pixels_to_move = int(pixel_fraction)
+        pixel_fraction -= pixels_to_move
+        return pixels_to_move, pixel_fraction
+
+    def _pvlib_animate_pacman(self, _param) -> None:
+
         dt = self.ptr.contents.delta_time
-        duration = 0.10
 
-        for mob in self.mobs.values():
-            animation = mob.animation
+        pacman = self._pacman
+        instance = pacman.img.contents.instances[0]
+
+        if pacman.move_state == STILL and pacman.queued_move is None:
+            return
+
+        pixels_to_move, pacman.pixel_fraction = self._pixels_to_move(
+            dt, pacman.speed, pacman.pixel_fraction
+        )
+
+        new_x = instance.x
+        new_y = instance.y
+        if pacman.move_state == UP:
+            new_y -= pixels_to_move
+        elif pacman.move_state == DOWN:
+            new_y += pixels_to_move
+        elif pacman.move_state == LEFT:
+            new_x -= pixels_to_move
+        elif pacman.move_state == RIGHT:
+            new_x += pixels_to_move
+        new_img_pos = (new_x, new_y)
+
+        if self._is_pacman_reaching_next_cell(
+            pacman, pacman.move_state, pixels_to_move
+        ):
+            new_img_pos, rest = self._return_new_img_pos_and_rest(
+                pacman.img,
+                pixels_to_move,
+                pacman.move_state,
+                pacman.target_cell
+            )
+            pacman.pixel_fraction += rest
+            pacman.pos = pacman.target_cell
+
+            if pacman.queued_move is not None:
+                pacman.move_state = pacman.queued_move
+                pacman.queued_move = None
+
+            pacman.target_cell = self._next_cell_pos(
+                pacman.pos,
+                pacman.move_state
+                )
+
+        instance.x = new_img_pos[X]
+        instance.y = new_img_pos[Y]
+
+    def _pvlib_animate_ghosts(self, _param) -> None:
+        return
+        dt = self.ptr.contents.delta_time
+        duration = 1 / GHOST_SPEED
+
+        for ghost in self._ghosts.values():
+
+            animation = ghost.animation_data
             if animation is None:
                 continue
 
-            animation["elapsed"] += dt
-            progress = min(animation["elapsed"] / duration, 1.0)
-            start_x, start_y = animation["start"]
-            target_x, target_y = animation["target"]
 
-            instance = mob.img.contents.instances[0]
-            instance.x = round(start_x + (target_x - start_x) * progress)
-            instance.y = round(start_y + (target_y - start_y) * progress)
+    @staticmethod
+    def _get_opposite_direction(direction: int) -> int:
+        move_list = {
+            UP: DOWN,
+            DOWN: UP,
+            LEFT: RIGHT,
+            RIGHT: LEFT,
+        }
+        return move_list.get(direction, STILL)
 
-            if progress >= 1.0:
-                mob.pos = animation["cell"]
-                mob.animation = None
+    @staticmethod
+    def _is_direction_opposite(dir1: int, dir2: int) -> bool:
+        if dir1 == UP and dir2 == DOWN:
+            return True
+        if dir1 == DOWN and dir2 == UP:
+            return True
+        if dir1 == LEFT and dir2 == RIGHT:
+            return True
+        if dir1 == RIGHT and dir2 == LEFT:
+            return True
+        return False
 
-    def mob_pos(self, mob_id: int) -> t_point:
-        mob = self.mobs[mob_id]
-        return mob.pos
+    def _reverse_pacman_direction(self) -> None:
+        pacman = self._pacman
+        opposite = self._get_opposite_direction(pacman.move_state)
 
-    def add_func_hook(self, func, param=None):
+        pacman.target_cell = self._next_cell_pos(pacman.target_cell, opposite)
+        pacman.move_state = opposite
+        pacman.move_state = opposite
+        pacman.queued_move = None
+
+    def _move_pacman(self, direction: int) -> None:
+        pacman = self._pacman
+        at_center: bool = (
+            self._center_of_img_abs_pos(pacman.img)
+            == self._center_of_cell_abs_pos(pacman.pos)
+        )
+
+        if pacman.move_state == STILL or at_center:
+            pacman.move_state = direction
+            pacman.target_cell = self._next_cell_pos(pacman.pos, direction)
+            pacman.queued_move = None
+
+        elif self._is_direction_opposite(pacman.move_state, direction):
+            self._reverse_pacman_direction()
+
+        else:
+            pacman.queued_move = direction
+
+    def move_pacman_up(self) -> None:
+        self._move_pacman(UP)
+
+    def move_pacman_down(self) -> None:
+        self._move_pacman(DOWN)
+
+    def move_pacman_left(self) -> None:
+        self._move_pacman(LEFT)
+
+    def move_pacman_right(self) -> None:
+        self._move_pacman(RIGHT)
+
+    def pacman_pos(self) -> t_point:
+        return self._pacman.pos
+
+    def add_func_hook(self, func, param: Any = None, cast: bool = True):
+        self.log_mssg(f"Adding function hook {func.__name__}", "debug")
         _hook = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(func)
+        if cast and param is not None:
+            param = ctypes.c_void_p(id(param))
         self.dont_free.append(_hook)
-        if param is not None:
-            param = ctypes.cast(param, ctypes.py_object).value
+        self.dont_free.append(param)
         mlx.mlx_loop_hook(self.ptr, _hook, param)
+        self.log_mssg(f"Added function hook {func.__name__}", "debug")
 
-    def add_key_hook(self, func, param=None):
+    def add_key_hook(self, func, param: Any = None, cast: bool = True):
+        self.log_mssg(f"Adding key hook {func.__name__}", "debug")
         _hook = mlx_keyfunc(func)
+        if cast and param is not None:
+            param = ctypes.c_void_p(id(param))
         self.dont_free.append(_hook)
-        if param is not None:
-            param = ctypes.cast(param, ctypes.py_object).value
+        self.dont_free.append(param)
         mlx.mlx_key_hook(self.ptr, _hook, param)
+        self.log_mssg(f"Added key hook {func.__name__}", "debug")
 
     def run(self):
-        self.add_func_hook(self._animate_mobs)
+        self.add_func_hook(self._pvlib_check_hitbox)
+        self.add_func_hook(self._pvlib_animate_pacman)
+        self.add_func_hook(self._pvlib_animate_ghosts)
         mlx.mlx_loop(self.ptr)
+
+
+    # def move_up(self, mob_id: int) -> None:
+    #     pos = self.mob_pos(mob_id)
+    #     new_pos = (pos[X], pos[Y] - 1)
+    #     self.move_mob(mob_id, new_pos)
+
+    # def move_down(self, mob_id: int) -> None:
+    #     pos = self.mob_pos(mob_id)
+    #     new_pos = (pos[X], pos[Y] + 1)
+    #     self.move_mob(mob_id, new_pos)
+
+    # def move_right(self, mob_id: int) -> None:
+    #     pos = self.mob_pos(mob_id)
+    #     new_pos = (pos[X] + 1, pos[Y])
+    #     self.move_mob(mob_id, new_pos)
+    #     self.mobs[mob_id].pos = new_pos
+
+    # def move_left(self, mob_id: int) -> None:
+    #     pos = self.mob_pos(mob_id)
+    #     new_pos = (pos[X] - 1, pos[Y])
+    #     self.move_mob(mob_id, new_pos)
+    #     self.mobs[mob_id].pos = new_pos
