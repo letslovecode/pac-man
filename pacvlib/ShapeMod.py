@@ -1,6 +1,6 @@
 from PIL import Image
 from PIL import UnidentifiedImageError
-
+import os
 
 BLUE = "\33[34m"
 RED = "\33[31m"
@@ -9,12 +9,12 @@ BLACK = "\33[30m"
 END = "\33[0m"
 
 
-class Shape:
+class Sprite:
     def __init__(self, width: int, height: int, pixels: list[bytes]) -> None:
         self.w: int = width
         self.h: int = height
-        self.pixels: list[bytes] = pixels
-        self.frames: int = 0
+        self.sprites: dict[list[bytes]] = pixels
+        self.sprite_count: int = 0
         self.current_frame: int = 0
 
     @staticmethod
@@ -38,51 +38,44 @@ class Shape:
 
         return b"".join(rows)
 
+    def _scale_sprites(self, scale: int, sprites: list[bytes]) -> list[bytes]:
+
+        scaled_pixels: list[bytes] = []
+        for sprite in sprites:
+            scaled_frame = self._pixels_scale(sprite, self.w, self.h, scale)
+            scaled_pixels.append(scaled_frame)
+
+        return scaled_pixels
+
+
     def scale(self, scale: int) -> None:
         if scale <= 1:
             return
-
-        scaled_pixels: list[bytes] = []
-        for frame in self.pixels:
-            scaled_frame = self._pixels_scale(frame, self.w, self.h, scale)
-            scaled_pixels.append(scaled_frame)
-
+        for k, v in self.sprites.items():
+            self.sprites[k] = self._scale_sprites(scale, v)
         self.w *= scale
         self.h *= scale
-        self.pixels = scaled_pixels
 
-
-def shapeload(png_path: str, scale: int = 1) -> Shape:
-    shape = Shape(0, 0, [])
-
+def _load_a_direction(dir_path: str) -> list[bytes]:
+    list_of_frames = []
     try:
-        img: Image.Image = Image.open(png_path).convert("RGBA")
-    except FileNotFoundError:
-        raise ValueError(f"file '{png_path}' not found")
-    except UnidentifiedImageError:
-        raise ValueError(f"file '{png_path}' cannot be open or identified")
-    shape.w = img.width
-    shape.h = img.height
-    shape.pixels.append(img.tobytes())
-    shape.frames = 1
+        frame_files = os.listdir(dir_path)
+    except FileExistsError:
+        raise ValueError(f"cant find dir '{dir_path}'")
 
-    frame = 1
-    if png_path.endswith("1.png"):
-        while True:
-            frame += 1
-            png_path = png_path[:-5] + f"{frame}.png"
-            try:
-                img: Image.Image = Image.open(png_path).convert("RGBA")
-            except FileNotFoundError:
-                break
-            except UnidentifiedImageError:
-                raise ValueError(
-                    f"file '{png_path}' cannot be open or identified"
-                    )
-            shape.w = img.width
-            shape.h = img.height
-            shape.pixels.append(img.tobytes())
-            shape.frames += 1
+    for file in sorted(frame_files):
+        img: Image.Image = Image.open(f"{dir_path}/{file}").convert("RGBA")
+        list_of_frames.append(img.tobytes())
+
+    return list_of_frames
+
+def sprite_load(dir_path: str, scale: int = 1, static_direction = False) -> Sprite:
+    sprite = Sprite(0, 0, {})
+
+    sprite.sprites["default"] = _load_a_direction(f"{dir_path}/default")
+
+    sprite.w = 24
+    sprite.h = 24
     if scale > 1:
-        shape.scale(scale)
-    return shape
+        sprite.scale(scale)
+    return sprite
