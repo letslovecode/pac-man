@@ -6,9 +6,10 @@ from .libmlx import (
     mlx_image_t,
     mlx_keyfunc,
 )
-from .ShapeMod import sprite_load, Sprite
+from .ShapeMod import load_character, Character
 from typing import Any
 from collections import deque
+from dataclasses import dataclass
 
 X = 0
 Y = 1
@@ -21,8 +22,8 @@ LEFT = 4
 RIGHT = 6
 STILL = 5
 
-GHOST_SPEED = 80.0  # pixel per second
-PACMAN_SPEED = 80.0  # pixel persecond
+GHOST_SPEED = 60.0  # pixel per second
+PACMAN_SPEED = 60.0  # pixel persecond
 
 # constants
 PACMAN_ID = 0
@@ -35,22 +36,33 @@ t_point = tuple[int, int]
 t_size = tuple[int, int]
 
 
-class Entity:
+@dataclass
+class Animation:
+    frames: list[bytes]
+    frame_count: int
+
+class MlxCharacter:
     def __init__(
         self,
-        shape: Sprite,
+        shape: Character,
         pos: t_point,
         img: 'ctypes._Pointer[mlx_image_t]',
+        animations: dict[str, Animation] = {}
     ) -> None:
-        self.shape: Sprite = shape
-        self.img: 'ctypes._Pointer[mlx_image_t]' = img
+        self.shape: Character = shape
+        self.animations: dict[str, Animation] = animations
+        self.img: 'ctypes._Pointer[mlx_image_t]' | None = img
         self.pos: t_point = pos
 
+    def set_animation(self, name: str) -> None:
+        pixels = self.animations[name].frames[0]
+        ctypes.memmove(self.img.contents.pixels, pixels, len(pixels))
 
-class Ghost(Entity):
+
+class Ghost(MlxCharacter):
     def __init__(
         self,
-        shape: Sprite,
+        shape: Character,
         pos: t_point,
         img: 'ctypes._Pointer[mlx_image_t]',
         speed: float
@@ -60,10 +72,10 @@ class Ghost(Entity):
         self.animation_queue: deque[dict[str, Any]] = deque()
 
 
-class Pacman(Entity):
+class Pacman(MlxCharacter):
     def __init__(
         self,
-        shape: Sprite,
+        shape: Character,
         pos: t_point,
         img: 'ctypes._Pointer[mlx_image_t]',
         speed: float
@@ -77,10 +89,10 @@ class Pacman(Entity):
         self.target_cell: t_point | None = pos
 
 
-class Dot(Entity):
+class Dot(MlxCharacter):
     def __init__(
         self,
-        shape: Sprite,
+        shape: Character,
         pos: t_point,
         img: 'ctypes._Pointer[mlx_image_t]',
     ) -> None:
@@ -95,7 +107,7 @@ class Window:
         map_h: int = 8,
         cell_size: int = 48,
         wall_size: int = 20,
-        scale: int = 2,
+        scale: int = 3,
         margin: t_size = (64, 64),
         title: bytes = b"package manager",
         resize: bool = False,
@@ -467,16 +479,19 @@ class Window:
             raise ValueError(
                 f"pos {pos} out of bounds for window size ({self.w}, {self.h})"
             )
-        shape = sprite_load(png_path, scale=self.scale)
+        shape = load_character(png_path, scale=self.scale)
         img = mlx.mlx_new_image(self.ptr, shape.w, shape.h)
-        ctypes.memmove(
-            img.contents.pixels, shape.sprites["default"][0], len(shape.sprites["default"][0]))
         px, py = self._align_to_grid(
             pos, (shape.w, shape.h), with_margin=True)
-        mlx.mlx_image_to_window(self.ptr, img, px, py)
 
         speed = PACMAN_SPEED * self.scale
         self._pacman = Pacman(shape, pos, img, speed)
+        self._pacman.animations = {
+            name: Animation(frames=frames, frame_count=len(frames))
+            for name, frames in shape.animations.items()
+        }
+        ctypes.memmove(img.contents.pixels, shape.animations["right"][0], len(shape.animations["right"][0]))
+        mlx.mlx_image_to_window(self.ptr, img, px, py)
 
     def add_pacman(self, png_path: str, pos: t_point = (0, 0)) -> None:
         self.log_mssg(f"Adding pacman at {pos}", "debug")
@@ -486,29 +501,47 @@ class Window:
     def _add_thing(
         self,
         type: str,
-        png_path: Sprite,
+        png_path: Character,
         pos: t_point = (0, 0),
     ) -> int:
         if not self._check_grid_bounds(pos):
             raise ValueError(
                 f"pos {pos} out of bounds for window size ({self.w}, {self.h})"
             )
-        shape = sprite_load(png_path, scale=self.scale)
-        img = mlx.mlx_new_image(self.ptr, shape.w, shape.h)
-        ctypes.memmove(
-            img.contents.pixels, shape.sprites["default"][X], len(shape.sprites["default"][X]))
+
+        character = load_character(png_path, scale=self.scale)
+        animations: dict[str, Animation] = {
+            name: Animation(frames=frames, frame_count=len(frames))
+            for name, frames in character.animations.items()
+        }
+
+        key = "default" if type == DOT_ID else "left"
+        pixels = animations[key].frames[0]
+
+        if len(pixels) != character.w * character.h * 4:
+            raise ValueError(f"animation '{key}' has an invalid frame size")
+
+        img = mlx.mlx_new_image(self.ptr, character.w, character.h)
+        if not img:
+            raise ValueError(f"could not create image for animation '{key}'")
+        ctypes.memmove(img.contents.pixels, pixels, len(pixels))
+
         px, py = self._align_to_grid(
-            pos, (shape.w, shape.h), with_margin=True)
+            pos, (character.w, character.h), with_margin=True)
         mlx.mlx_image_to_window(self.ptr, img, px, py)
 
         descriptor = -1
         if type == GHOST_ID:
             speed = GHOST_SPEED * self.scale
-            self._ghosts[self._ghosts_len] = Ghost(shape, pos, img, speed)
+            ghost = Ghost(character, pos, img, speed)
+            ghost.animations = animations
+            self._ghosts[self._ghosts_len] = ghost
             descriptor = self._ghosts_len
             self._ghosts_len += 1
         if type == DOT_ID:
-            self._dots[self._dots_len] = Dot(shape, pos, img)
+            dot = Dot(character, pos, img)
+            dot.animations = animations
+            self._dots[self._dots_len] = dot
             descriptor = self._dots_len
             self._dots_len += 1
 
@@ -520,7 +553,7 @@ class Window:
         self.log_mssg(f"Added ghost at {pos} with id {x}", "debug")
         return x
 
-    def add_point(self, png_path: Sprite, pos: t_point) -> None:
+    def add_point(self, png_path: Character, pos: t_point) -> None:
         self.log_mssg(f"Adding point at {pos}", "debug")
         x = self._add_thing(DOT_ID, png_path, pos)
         self.log_mssg(f"Added point at {pos} with id {x}", "debug")
@@ -721,6 +754,14 @@ class Window:
         if pacman.move_state == STILL:
             return
 
+        direction = {
+            UP: "up",
+            DOWN: "down",
+            LEFT: "left",
+            RIGHT: "right"
+        }
+        pacman.set_animation(direction[pacman.move_state])
+
         pixels_to_move, pacman.pixel_fraction = self._pixels_to_move(
             dt, pacman.speed, pacman.pixel_fraction
         )
@@ -837,7 +878,21 @@ class Window:
             if animation is None:
                 continue
 
+            if animation["elapsed"] == 0.0:
+                dx = animation["dx"]
+                dy = animation["dy"]
+
+                if dx > 0:
+                    ghost.set_animation("right")
+                elif dx < 0:
+                    ghost.set_animation("left")
+                elif dy > 0:
+                    ghost.set_animation("down")
+                elif dy < 0:
+                    ghost.set_animation("up")
+
             animation["elapsed"] += dt
+
             dx = animation["dx"]
             dy = animation["dy"]
             distance = animation["distance"]
