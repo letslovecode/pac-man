@@ -16,11 +16,11 @@ Y = 1
 W = 0
 H = 1
 
-UP = 8
-DOWN = 2
-LEFT = 4
-RIGHT = 6
-STILL = 5
+UP = "up"
+DOWN = "down"
+LEFT = "left"
+RIGHT = "right"
+STILL = "still"
 
 GHOST_SPEED = 60.0  # pixel per second
 PACMAN_SPEED = 60.0  # pixel persecond
@@ -41,6 +41,7 @@ class Animation:
     frames: list[bytes]
     frame_count: int
 
+
 class MlxCharacter:
     def __init__(
         self,
@@ -51,11 +52,13 @@ class MlxCharacter:
     ) -> None:
         self.shape: Character = shape
         self.animations: dict[str, Animation] = animations
+        self.current_animation: Animation = animations["default"]
         self.img: 'ctypes._Pointer[mlx_image_t]' | None = img
         self.pos: t_point = pos
 
     def set_animation(self, name: str) -> None:
-        pixels = self.animations[name].frames[0]
+        self.current_animation = self.animations[name]
+        pixels = self.current_animation.frames[0]
         ctypes.memmove(self.img.contents.pixels, pixels, len(pixels))
 
 
@@ -65,9 +68,10 @@ class Ghost(MlxCharacter):
         shape: Character,
         pos: t_point,
         img: 'ctypes._Pointer[mlx_image_t]',
-        speed: float
+        speed: float,
+        animations: dict[str, Animation]
     ) -> None:
-        super().__init__(shape, pos, img)
+        super().__init__(shape, pos, img, animations=animations)
         self.speed: float = speed
         self.animation_queue: deque[dict[str, Any]] = deque()
 
@@ -78,9 +82,10 @@ class Pacman(MlxCharacter):
         shape: Character,
         pos: t_point,
         img: 'ctypes._Pointer[mlx_image_t]',
-        speed: float
+        speed: float,
+        animations: dict[str, Animation]
     ) -> None:
-        super().__init__(shape, pos, img)
+        super().__init__(shape, pos, img, animations=animations)
         self.move_state = STILL
         self.speed: float = speed
         self.pixel_dept: int = 0
@@ -95,8 +100,9 @@ class Dot(MlxCharacter):
         shape: Character,
         pos: t_point,
         img: 'ctypes._Pointer[mlx_image_t]',
+        animations: dict[str, Animation]
     ) -> None:
-        super().__init__(shape, pos, img)
+        super().__init__(shape, pos, img, animations)
         self.enabled: bool = True
 
 
@@ -485,12 +491,16 @@ class Window:
             pos, (shape.w, shape.h), with_margin=True)
 
         speed = PACMAN_SPEED * self.scale
-        self._pacman = Pacman(shape, pos, img, speed)
-        self._pacman.animations = {
+        animations = {
             name: Animation(frames=frames, frame_count=len(frames))
             for name, frames in shape.animations.items()
         }
-        ctypes.memmove(img.contents.pixels, shape.animations["right"][0], len(shape.animations["right"][0]))
+        self._pacman = Pacman(shape, pos, img, speed, animations)
+        ctypes.memmove(
+            img.contents.pixels,
+            self._pacman.current_animation.frames[0],
+            len(self._pacman.current_animation.frames[0])
+            )
         mlx.mlx_image_to_window(self.ptr, img, px, py)
 
     def add_pacman(self, png_path: str, pos: t_point = (0, 0)) -> None:
@@ -515,35 +525,34 @@ class Window:
             for name, frames in character.animations.items()
         }
 
-        key = "default" if type == DOT_ID else "left"
-        pixels = animations[key].frames[0]
-
-        if len(pixels) != character.w * character.h * 4:
-            raise ValueError(f"animation '{key}' has an invalid frame size")
-
         img = mlx.mlx_new_image(self.ptr, character.w, character.h)
-        if not img:
-            raise ValueError(f"could not create image for animation '{key}'")
-        ctypes.memmove(img.contents.pixels, pixels, len(pixels))
 
         px, py = self._align_to_grid(
             pos, (character.w, character.h), with_margin=True)
-        mlx.mlx_image_to_window(self.ptr, img, px, py)
 
         descriptor = -1
+        obj = None
         if type == GHOST_ID:
             speed = GHOST_SPEED * self.scale
-            ghost = Ghost(character, pos, img, speed)
-            ghost.animations = animations
+            ghost = Ghost(character, pos, img, speed, animations)
+            obj = ghost
             self._ghosts[self._ghosts_len] = ghost
             descriptor = self._ghosts_len
             self._ghosts_len += 1
         if type == DOT_ID:
-            dot = Dot(character, pos, img)
+            dot = Dot(character, pos, img, animations)
+            obj = dot
             dot.animations = animations
             self._dots[self._dots_len] = dot
             descriptor = self._dots_len
             self._dots_len += 1
+
+        mlx.mlx_image_to_window(self.ptr, img, px, py)
+        ctypes.memmove(
+            img.contents.pixels,
+            obj.current_animation.frames[0],
+            len(obj.current_animation.frames[0])
+        )
 
         return descriptor
 
@@ -566,7 +575,7 @@ class Window:
         return self._ghosts[ghost_id].pos
 
     @staticmethod
-    def _get_opposite_direction(direction: int) -> int:
+    def _get_opposite_direction(direction: str) -> int:
         move_list = {
             UP: DOWN,
             DOWN: UP,
@@ -596,7 +605,7 @@ class Window:
         return False
 
     @staticmethod
-    def _next_cell_pos(pos: t_point, direction: int) -> t_point:
+    def _next_cell_pos(pos: t_point, direction: str) -> t_point:
         if direction == UP:
             return (pos[X], pos[Y] - 1)
         elif direction == DOWN:
@@ -608,7 +617,7 @@ class Window:
         else:
             raise ValueError(f"Invalid direction: {direction}")
 
-    def _has_wall(self, pos: t_point, direction: int) -> bool:
+    def _has_wall(self, pos: t_point, direction: str) -> bool:
         if not self._check_grid_bounds(pos):
             raise ValueError(
                 f"pos {pos} out of bounds for window size ({self.w}, {self.h})"
@@ -641,7 +650,7 @@ class Window:
     @staticmethod
     def _move_img_in_direction(
         img: 'ctypes._Pointer[mlx_image_t]',
-        direction: int,
+        direction: str,
         distance: int
     ) -> None:
         instance = img.contents.instances[0]
@@ -658,7 +667,7 @@ class Window:
         self,
         img: 'ctypes._Pointer[mlx_image_t]',
         pixels_to_move: int,
-        direction: int,
+        direction: str,
         cell: t_point
     ) -> tuple[t_point, int]:
 
@@ -679,7 +688,7 @@ class Window:
     def _is_pacman_reaching_next_cell(
         self,
         pacman: Pacman,
-        direction: int,
+        direction: str,
         pixels_to_travel: t_point
     ) -> bool:
 
@@ -708,15 +717,11 @@ class Window:
         pacman.move_state = opposite
         pacman.direction_queue = None
 
-    def _move_pacman(self, direction: int) -> None:
+    def _move_pacman(self, direction: str) -> None:
         pacman = self._pacman
-        # at_center: bool = (
-        #     self._center_of_img_abs_pos(pacman.img)
-        #     == self._center_of_cell_abs_pos(pacman.pos)
-        # )
-
 
         if pacman.move_state == STILL:
+            pacman.set_animation(direction)
             if self._has_wall(pacman.pos, direction):
                 return
             pacman.move_state = direction
@@ -754,14 +759,6 @@ class Window:
         if pacman.move_state == STILL:
             return
 
-        direction = {
-            UP: "up",
-            DOWN: "down",
-            LEFT: "left",
-            RIGHT: "right"
-        }
-        pacman.set_animation(direction[pacman.move_state])
-
         pixels_to_move, pacman.pixel_fraction = self._pixels_to_move(
             dt, pacman.speed, pacman.pixel_fraction
         )
@@ -777,6 +774,8 @@ class Window:
         elif pacman.move_state == RIGHT:
             new_x += pixels_to_move
         new_img_pos = (new_x, new_y)
+
+        pacman.set_animation(pacman.move_state)
 
         if self._is_pacman_reaching_next_cell(
             pacman, pacman.move_state, pixels_to_move
