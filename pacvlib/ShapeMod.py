@@ -40,7 +40,9 @@ class Character:
 
         scaled_frames: list[bytes] = []
         for frame in frames:
-            scaled_frame: bytes = self._pixels_scale(frame, self.w, self.h, scale)
+            scaled_frame: bytes = self._pixels_scale(
+                frame, self.w, self.h, scale
+            )
             scaled_frames.append(scaled_frame)
 
         return scaled_frames
@@ -71,6 +73,8 @@ def _load_animation(animation_path: str) -> tuple[int, int, list[bytes]]:
         raise ValueError(f"cant find dir '{animation_path}'")
 
     for frame_file in sorted(frame_files):
+        if frame_file.startswith("."):
+            continue
         w, h, pixels = _load_frame(f"{animation_path}/{frame_file}")
         frames.append(pixels)
 

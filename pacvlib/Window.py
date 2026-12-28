@@ -22,8 +22,8 @@ LEFT = "left"
 RIGHT = "right"
 STILL = "still"
 
-GHOST_SPEED = 60.0  # pixel per second
-PACMAN_SPEED = 60.0  # pixel persecond
+GHOST_SPEED = 60.0
+PACMAN_SPEED = 80.0
 
 # constants
 PACMAN_ID = 0
@@ -39,7 +39,7 @@ t_size = tuple[int, int]
 @dataclass
 class Animation:
     frames: list[bytes]
-    frame_count: int
+    count: int
 
 
 class MlxCharacter:
@@ -52,13 +52,36 @@ class MlxCharacter:
     ) -> None:
         self.shape: Character = shape
         self.animations: dict[str, Animation] = animations
-        self.current_animation: Animation = animations["default"]
+        self.animation: Animation = animations["default"]
+        self.animation_elapsed = 0.0
+        self.animation_duration = 1.0 / 16.0
+        self.animation_count = len(self.animation.frames)
+        self.animation_index = 0
         self.img: 'ctypes._Pointer[mlx_image_t]' | None = img
         self.pos: t_point = pos
 
     def set_animation(self, name: str) -> None:
-        self.current_animation = self.animations[name]
-        pixels = self.current_animation.frames[0]
+        if self.animation == self.animations[name]:
+            return
+        self.animation = self.animations[name]
+
+    def update(self, dt: float) -> None:
+        self.animation_elapsed += dt
+        if self.animation_elapsed >= self.animation_duration:
+            self.next_frame()
+            self.animation_elapsed -= self.animation_duration
+
+    def set_frame(self, index: int) -> None:
+        self.animation_index = index
+        self.animation_elapsed = 0.0
+        pixels = self.animation.frames[self.animation_index]
+        ctypes.memmove(self.img.contents.pixels, pixels, len(pixels))
+
+    def next_frame(self) -> None:
+        self.animation_index = (
+            (self.animation_index + 1) % self.animation_count
+        )
+        pixels = self.animation.frames[self.animation_index]
         ctypes.memmove(self.img.contents.pixels, pixels, len(pixels))
 
 
@@ -492,14 +515,14 @@ class Window:
 
         speed = PACMAN_SPEED * self.scale
         animations = {
-            name: Animation(frames=frames, frame_count=len(frames))
+            name: Animation(frames=frames, count=len(frames))
             for name, frames in shape.animations.items()
         }
         self._pacman = Pacman(shape, pos, img, speed, animations)
         ctypes.memmove(
             img.contents.pixels,
-            self._pacman.current_animation.frames[0],
-            len(self._pacman.current_animation.frames[0])
+            self._pacman.animation.frames[0],
+            len(self._pacman.animation.frames[0])
             )
         mlx.mlx_image_to_window(self.ptr, img, px, py)
 
@@ -521,7 +544,7 @@ class Window:
 
         character = load_character(png_path, scale=self.scale)
         animations: dict[str, Animation] = {
-            name: Animation(frames=frames, frame_count=len(frames))
+            name: Animation(frames=frames, count=len(frames))
             for name, frames in character.animations.items()
         }
 
@@ -550,8 +573,8 @@ class Window:
         mlx.mlx_image_to_window(self.ptr, img, px, py)
         ctypes.memmove(
             img.contents.pixels,
-            obj.current_animation.frames[0],
-            len(obj.current_animation.frames[0])
+            obj.animation.frames[0],
+            len(obj.animation.frames[0])
         )
 
         return descriptor
@@ -799,6 +822,7 @@ class Window:
                 self._has_wall(pacman.pos, pacman.move_state)
             ):
                 pacman.move_state = STILL
+                pacman.set_frame(0)
                 pacman.direction_queue = None
             else:
                 pacman.target_cell = self._next_cell_pos(
@@ -808,6 +832,7 @@ class Window:
 
         instance.x = new_img_pos[X]
         instance.y = new_img_pos[Y]
+        pacman.update(dt)
 
     def _setup_ghost_animation(self, ghost: Ghost, pos: t_point) -> None:
         start = self._align_to_grid(
@@ -939,7 +964,7 @@ class Window:
             max(img1_y, img2_y)
             )
         if x_overlap > forgive and y_overlap > forgive:
-            print("\033[32mDEAAD\033[0m")
+            print("\033[31mDEAAD\033[0m")
         return x_overlap > forgive and y_overlap > forgive
 
     def _pvlib_check_hitbox(self, _param):
@@ -954,7 +979,9 @@ class Window:
             ghost = self._ghosts[ghost_id]
             ghost_img = ghost.img
 
-            if self._is_intersecting(pacman_img, ghost_img, forgive=4*self.scale):
+            if self._is_intersecting(
+                pacman_img, ghost_img, forgive=6*self.scale
+            ):
                 for ghost in self._ghosts.values():
                     ghost.animation_queue.clear()
                 self.game_stopped = True
