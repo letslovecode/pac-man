@@ -1,6 +1,6 @@
 from PIL import Image
 from PIL import UnidentifiedImageError
-
+import os
 
 BLUE = "\33[34m"
 RED = "\33[31m"
@@ -9,13 +9,11 @@ BLACK = "\33[30m"
 END = "\33[0m"
 
 
-class Shape:
-    def __init__(self, width: int, height: int, pixels: list[bytes]) -> None:
-        self.w: int = width
-        self.h: int = height
-        self.pixels: list[bytes] = pixels
-        self.frames: int = 0
-        self.current_frame: int = 0
+class Character:
+    def __init__(self) -> None:
+        self.w: int | None = None
+        self.h: int | None = None
+        self.animations: dict[str, list[bytes]] = {}
 
     @staticmethod
     def _pixels_scale(
@@ -28,61 +26,84 @@ class Shape:
         row_size: int = width * 4
 
         for y in range(height):
-            start = y * row_size
-            row = pixels[start:start + row_size]
+            start: int = y * row_size
+            row: bytes = pixels[start:start + row_size]
 
-            scaled_row = b"".join(
+            scaled_row: bytes = b"".join(
                 row[idx:idx + 4] * scale for idx in range(0, row_size, 4)
             )
             rows.append(scaled_row * scale)
 
         return b"".join(rows)
 
+    def _scale_direction(self, scale: int, frames: list[bytes]) -> list[bytes]:
+
+        scaled_frames: list[bytes] = []
+        for frame in frames:
+            scaled_frame: bytes = self._pixels_scale(
+                frame, self.w, self.h, scale
+            )
+            scaled_frames.append(scaled_frame)
+
+        return scaled_frames
+
     def scale(self, scale: int) -> None:
         if scale <= 1:
             return
-
-        scaled_pixels: list[bytes] = []
-        for frame in self.pixels:
-            scaled_frame = self._pixels_scale(frame, self.w, self.h, scale)
-            scaled_pixels.append(scaled_frame)
-
+        for animation, frames in self.animations.items():
+            self.animations[animation] = self._scale_direction(scale, frames)
         self.w *= scale
         self.h *= scale
-        self.pixels = scaled_pixels
 
 
-def shapeload(png_path: str, scale: int = 1) -> Shape:
-    shape = Shape(0, 0, [])
-
+def _load_frame(frame_path: str) -> tuple[int, int, bytes]:
     try:
-        img: Image.Image = Image.open(png_path).convert("RGBA")
-    except FileNotFoundError:
-        raise ValueError(f"file '{png_path}' not found")
+        frame: Image.Image = Image.open(frame_path).convert("RGBA")
     except UnidentifiedImageError:
-        raise ValueError(f"file '{png_path}' cannot be open or identified")
-    shape.w = img.width
-    shape.h = img.height
-    shape.pixels.append(img.tobytes())
-    shape.frames = 1
+        raise ValueError(f"cant load image '{frame_path}'")
 
-    frame = 1
-    if png_path.endswith("1.png"):
-        while True:
-            frame += 1
-            png_path = png_path[:-5] + f"{frame}.png"
-            try:
-                img: Image.Image = Image.open(png_path).convert("RGBA")
-            except FileNotFoundError:
-                break
-            except UnidentifiedImageError:
-                raise ValueError(
-                    f"file '{png_path}' cannot be open or identified"
-                    )
-            shape.w = img.width
-            shape.h = img.height
-            shape.pixels.append(img.tobytes())
-            shape.frames += 1
+    return frame.width, frame.height, frame.tobytes()
+
+
+def _load_animation(animation_path: str) -> tuple[int, int, list[bytes]]:
+    frames: list[bytes] = []
+    try:
+        frame_files: list[str] = os.listdir(animation_path)
+    except FileExistsError:
+        raise ValueError(f"cant find dir '{animation_path}'")
+
+    for frame_file in sorted(frame_files):
+        if frame_file.startswith("."):
+            continue
+        w, h, pixels = _load_frame(f"{animation_path}/{frame_file}")
+        frames.append(pixels)
+
+    return w, h, frames
+
+
+def load_character(
+        character_path: str,
+        scale: int = 1,
+        ) -> Character:
+    character: Character = Character()
+
+    for animation in os.listdir(character_path):
+
+        # if dir is empty, skip it
+        if not os.listdir(f"{character_path}/{animation}"):
+            continue
+
+        animation_path = f"{character_path}/{animation}"
+        w, h, frames = _load_animation(animation_path)
+
+        if character.w is None or character.h is None:
+            character.w, character.h = w, h
+        elif character.w != w or character.h != h:
+            raise ValueError(
+                f"animation '{animation}' has different size than previous animations"
+            )
+        character.animations[animation] = frames
+
     if scale > 1:
-        shape.scale(scale)
-    return shape
+        character.scale(scale)
+    return character
