@@ -98,6 +98,12 @@ class Ghost(MlxCharacter):
         self.speed: float = speed
         self.animation_queue: deque[dict[str, Any]] = deque()
 
+    @property
+    def move_state(self) -> str:
+        if self.animation_queue:
+            return self.animation_queue[0]["direction"]
+        return STILL
+
 
 class Pacman(MlxCharacter):
     def __init__(
@@ -597,6 +603,9 @@ class Window:
     def ghost_pos(self, ghost_id: int) -> t_point:
         return self._ghosts[ghost_id].pos
 
+    def is_ghost_stopped(self, ghost_id: int) -> bool:
+        return self._ghosts[ghost_id].move_state == STILL
+
     @staticmethod
     def _get_opposite_direction(direction: str) -> int:
         move_list = {
@@ -834,7 +843,9 @@ class Window:
         instance.y = new_img_pos[Y]
         pacman.update(dt)
 
-    def _setup_ghost_animation(self, ghost: Ghost, pos: t_point) -> None:
+    def _setup_ghost_animation(
+            self, ghost: Ghost, pos: t_point, direction: str
+            ) -> None:
         start = self._align_to_grid(
             ghost.pos, (ghost.shape.w, ghost.shape.h), with_margin=True
         )
@@ -852,6 +863,7 @@ class Window:
             "dx": dx,
             "dy": dy,
             "distance": distance,
+            "direction": direction
         })
         ghost.pos = pos
 
@@ -903,17 +915,7 @@ class Window:
                 continue
 
             if animation["elapsed"] == 0.0:
-                dx = animation["dx"]
-                dy = animation["dy"]
-
-                if dx > 0:
-                    ghost.set_animation("right")
-                elif dx < 0:
-                    ghost.set_animation("left")
-                elif dy > 0:
-                    ghost.set_animation("down")
-                elif dy < 0:
-                    ghost.set_animation("up")
+                ghost.set_animation(ghost.move_state)
 
             animation["elapsed"] += dt
 
